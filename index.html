@@ -1,1 +1,313 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Photo Coach</title>
+<script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#111;color:#eee}
+  main{max-width:640px;margin:0 auto;padding:16px;padding-bottom:40px}
+  h1{font-size:20px;margin:0 0 12px}
+  .stage{position:relative;border-radius:12px;overflow:hidden;background:#000;min-height:200px}
+  video{width:100%;display:block}
+  .overlay{position:absolute;inset:0;pointer-events:none}
+  .hint{position:absolute;top:8px;left:8px;right:8px;background:rgba(0,0,0,.6);padding:6px 10px;border-radius:8px;font-size:13px}
+  .light{margin-top:10px;padding:10px;border-radius:10px;font-size:13px;background:#222}
+  .light.ok{background:#1b3a26}
+  .light.warn{background:#3a2f1b}
+  ul{margin:6px 0 0 16px;padding:0}
+  button{font:inherit;border:0;border-radius:10px;padding:12px 16px;background:#2d6cf6;color:#fff;width:100%;margin-top:10px}
+  button:disabled{background:#333;color:#777}
+  button.ghost{background:#262626}
+  label{display:block;margin-top:12px;font-size:14px}
+  select,textarea{width:100%;margin-top:4px;padding:10px;border-radius:10px;border:1px solid #333;background:#1a1a1a;color:#eee;font:inherit}
+  textarea{resize:vertical}
+  .thumbs{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+  .thumb{width:90px}
+  .thumb img{width:90px;height:68px;object-fit:cover;border-radius:6px}
+  .thumb div{font-size:10px;text-align:center;margin-top:2px}
+  .hidden{display:none!important}
+  .muted{color:#888;font-size:12px;margin-top:12px}
+</style>
+</head>
+<body>
+<main>
+  <h1>Photo Coach</h1>
 
+  <section id="stepCapture">
+    <div class="stage">
+      <video id="video" playsinline muted autoplay></video>
+      <div class="overlay">
+        <svg viewBox="0 0 100 100" preserveAspectRatio="none" style="position:absolute;inset:0;width:100%;height:100%">
+          <line x1="33.3" y1="0" x2="33.3" y2="100" stroke="rgba(255,255,255,.35)" stroke-width="0.3"/>
+          <line x1="66.6" y1="0" x2="66.6" y2="100" stroke="rgba(255,255,255,.35)" stroke-width="0.3"/>
+          <line x1="0" y1="33.3" x2="100" y2="33.3" stroke="rgba(255,255,255,.35)" stroke-width="0.3"/>
+          <line x1="0" y1="66.6" x2="100" y2="66.6" stroke="rgba(255,255,255,.35)" stroke-width="0.3"/>
+        </svg>
+        <svg viewBox="0 0 100 100" preserveAspectRatio="xMidYMid meet" style="position:absolute;left:50%;top:50%;width:55%;height:55%;transform:translate(-50%,-55%)">
+          <ellipse cx="50" cy="32" rx="16" ry="20" fill="none" stroke="rgba(255,255,255,.7)" stroke-dasharray="3 3" stroke-width="1"/>
+          <path d="M 20 90 Q 50 55 80 90" fill="none" stroke="rgba(255,255,255,.7)" stroke-dasharray="3 3" stroke-width="1"/>
+        </svg>
+        <div class="hint" id="hint">—</div>
+      </div>
+    </div>
+
+    <button id="startBtn" class="ghost">🎥 Включить камеру</button>
+    <div class="light" id="lightBox">Ждём камеру…</div>
+    <button id="shotBtn" disabled>📸 Снять</button>
+
+    <div class="thumbs" id="thumbs"></div>
+
+    <div id="extras" class="hidden">
+      <label>Тема<select id="themeSel"></select></label>
+      <label>Сцена<select id="sceneSel"></select></label>
+      <label>Пожелания
+        <textarea id="notes" rows="2" placeholder="Например: светлый фон, белый халат"></textarea>
+      </label>
+      <button id="genBtn">✍️ Сгенерировать промт</button>
+    </div>
+
+    <canvas id="workCanvas" class="hidden"></canvas>
+  </section>
+
+  <section id="stepPrompt" class="hidden">
+    <label>Промт для нейросети
+      <textarea id="promptOut" rows="14" style="font-family:ui-monospace,monospace;font-size:13px"></textarea>
+    </label>
+    <button id="zipBtn">📦 Скачать ZIP</button>
+    <button id="pdfBtn">📄 Скачать PDF</button>
+    <button id="copyBtn" class="ghost">📋 Скопировать промт</button>
+    <button id="backBtn" class="ghost">← Назад</button>
+    <button id="resetBtn" class="ghost">🗑 Сбросить</button>
+    <p class="muted">Скачай ZIP → открой ChatGPT (GPT-4o) или Gemini → загрузи фото → вставь prompt.txt → отправь.</p>
+  </section>
+</main>
+
+<script>
+(function(){
+  const ANGLES=['Спереди','45° слева','45° справа','Профиль','Сверху'];
+  const ANGLES_HINT={
+    'Спереди':'Смотри в камеру, глаза на верхней трети',
+    '45° слева':'Повернись на 45° влево, смотри в камеру',
+    '45° справа':'Повернись на 45° вправо, смотри в камеру',
+    'Профиль':'Полный профиль, взгляд перед собой',
+    'Сверху':'Камера над головой, подними подбородок'
+  };
+  const THEMES={
+    medical:{label:'Медицинская',scenes:['портрет врача в кабинете','процедура крупным планом','команда клиники']},
+    'instagram-art':{label:'Художественная (Instagram)',scenes:['драматичный портрет','фэшн-образ','уличная съёмка']},
+    business:{label:'Деловая',scenes:['деловой портрет','рабочее место','переговорка']},
+    beauty:{label:'Бьюти',scenes:['бьюти-портрет','макросъёмка кожи','продукт']}
+  };
+  const $=id=>document.getElementById(id);
+  const video=$('video'),canvas=$('workCanvas'),startBtn=$('startBtn'),shotBtn=$('shotBtn');
+  const lightBox=$('lightBox'),hint=$('hint'),thumbs=$('thumbs'),extras=$('extras');
+  const themeSel=$('themeSel'),sceneSel=$('sceneSel'),notes=$('notes'),genBtn=$('genBtn');
+  const stepCapture=$('stepCapture'),stepPrompt=$('stepPrompt'),promptOut=$('promptOut');
+  let stream=null,rafId=0,lastAnalyze=0,angleIdx=0,shots=[],currentLight=null,theme='instagram-art';
+
+  for(const[k,v]of Object.entries(THEMES)){
+    const o=document.createElement('option');o.value=k;o.textContent=v.label;themeSel.appendChild(o);
+  }
+  themeSel.value=theme;fillScenes();
+  themeSel.addEventListener('change',()=>{theme=themeSel.value;fillScenes();});
+  function fillScenes(){
+    sceneSel.innerHTML='';
+    for(const s of THEMES[theme].scenes){
+      const o=document.createElement('option');o.value=s;o.textContent=s;sceneSel.appendChild(o);
+    }
+  }
+  hint.textContent=ANGLES_HINT[ANGLES[angleIdx]];
+
+  startBtn.addEventListener('click',startCamera);
+  shotBtn.addEventListener('click',capture);
+  genBtn.addEventListener('click',generatePrompt);
+  $('zipBtn').addEventListener('click',exportZip);
+  $('pdfBtn').addEventListener('click',exportPdf);
+  $('copyBtn').addEventListener('click',async()=>{
+    try{await navigator.clipboard.writeText(promptOut.value);alert('Скопировано');}
+    catch{alert('Не получилось — выдели текст вручную');}
+  });
+  $('backBtn').addEventListener('click',()=>{stepPrompt.classList.add('hidden');stepCapture.classList.remove('hidden');});
+  $('resetBtn').addEventListener('click',resetAll);
+
+  async function startCamera(){
+    try{
+      stream=await navigator.mediaDevices.getUserMedia({
+        video:{facingMode:'user',width:{ideal:1280},height:{ideal:720}},audio:false
+      });
+      video.srcObject=stream;
+      await video.play();
+      startBtn.classList.add('hidden');
+      shotBtn.disabled=false;
+      lightBox.textContent='Анализ света…';
+      loop();
+    }catch(e){
+      alert('Не получилось включить камеру: '+(e.message||e.name)+'\n\nПроверь, что открыто по HTTPS (github.io) и камера разрешена.');
+    }
+  }
+
+  function loop(t){
+    t=t||0;
+    if(t-lastAnalyze>250){
+      lastAnalyze=t;
+      const r=analyzeFrame();
+      if(r){currentLight=r;renderLight(r);}
+    }
+    rafId=requestAnimationFrame(loop);
+  }
+
+  function analyzeFrame(){
+    if(!video.videoWidth)return null;
+    const W=160,H=Math.max(1,Math.round(video.videoHeight/video.videoWidth*W));
+    canvas.width=W;canvas.height=H;
+    const ctx=canvas.getContext('2d',{willReadFrequently:true});
+    ctx.drawImage(video,0,0,W,H);
+    const{data}=ctx.getImageData(0,0,W,H);
+    const n=data.length/4;let sum=0,sumSq=0,hi=0,lo=0;
+    for(let i=0;i<data.length;i+=4){
+      const y=0.299*data[i]+0.587*data[i+1]+0.114*data[i+2];
+      sum+=y;sumSq+=y*y;
+      if(y>245)hi++;
+      if(y<10)lo++;
+    }
+    const mean=sum/n,variance=Math.max(0,sumSq/n-mean*mean);
+    const brightness=mean/255,contrast=Math.sqrt(variance)/128;
+    const clippedHighlights=hi/n,clippedShadows=lo/n;
+    const tips=[];let verdict='ok';
+    if(brightness<0.25){verdict='dark';tips.push('Темно: подойди к окну или включи свет.');}
+    else if(brightness>0.8){verdict='bright';tips.push('Слишком ярко: не смотри в окно/лампу.');}
+    if(clippedHighlights>0.05){verdict='blown';tips.push('Пересвет: убери окно/лампу из кадра.');}
+    if(clippedShadows>0.15)tips.push('Провалы в тенях: добавь свет сбоку.');
+    if(contrast<0.15){if(verdict==='ok')verdict='flat';tips.push('Мало объёма: поставь свет сбоку.');}
+    if(!tips.length)tips.push('Свет в норме — снимаем.');
+    return{brightness,contrast,clippedHighlights,clippedShadows,verdict,tips};
+  }
+
+  function renderLight(r){
+    lightBox.className='light '+(r.verdict==='ok'?'ok':'warn');
+    lightBox.innerHTML='Свет: яркость '+(r.brightness*100).toFixed(0)+'% · контраст '+
+      (r.contrast*100).toFixed(0)+'% · статус <b>'+r.verdict+'</b><ul>'+
+      r.tips.map(t=>'<li>'+t+'</li>').join('')+'</ul>';
+  }
+
+  async function capture(){
+    if(!video.videoWidth)return;
+    const c=document.createElement('canvas');
+    c.width=video.videoWidth;c.height=video.videoHeight;
+    c.getContext('2d').drawImage(video,0,0);
+    const blob=await new Promise(r=>c.toBlob(r,'image/jpeg',0.92));
+    const url=URL.createObjectURL(blob);
+    const id=(crypto&&crypto.randomUUID)?crypto.randomUUID():('id-'+Date.now()+'-'+Math.random());
+    shots.push({id,angle:ANGLES[angleIdx],blob,url,light:currentLight});
+    renderThumbs();
+    angleIdx=Math.min(angleIdx+1,ANGLES.length-1);
+    hint.textContent=ANGLES_HINT[ANGLES[angleIdx]];
+    extras.classList.remove('hidden');
+  }
+
+  function renderThumbs(){
+    thumbs.innerHTML='';
+    shots.forEach(s=>{
+      const d=document.createElement('div');d.className='thumb';
+      d.innerHTML='<img src="'+s.url+'" alt=""><div>'+s.angle+'</div>';
+      thumbs.appendChild(d);
+    });
+  }
+
+  function generatePrompt(){
+    const angles=shots.map(s=>s.angle);
+    const lighting=shots.map(s=>s.light?s.light.verdict:'ok');
+    const lines=[
+      'Ты — арт-директор, фотограф и ретушёр.',
+      'На основе приложенных референсных фотографий создай единую фотосессию.',
+      '',
+      'Тема: '+THEMES[theme].label,
+      'Сцена: '+sceneSel.value,
+      'Ракурсы в референсах: '+angles.join(', '),
+      'Свет в референсах: '+lighting.join(', ')
+    ];
+    if(notes.value.trim())lines.push('Пожелания: '+notes.value.trim());
+    lines.push('');
+    lines.push('Что сделать:');
+    lines.push('1. Проанализируй человека, одежду, фон, свет и композицию на фото.');
+    lines.push('2. Сохрани черты лица, причёску и типаж (максимально близко к оригиналу).');
+    lines.push('3. Сгенерируй 6–8 изображений фотосессии в едином стиле.');
+    lines.push('4. Для каждого кадра укажи: ракурс, позу, свет, фон, объектив (мм), диафрагму.');
+    lines.push('5. Дай промты для повторной генерации каждого кадра.');
+    lines.push('');
+    lines.push('Формат ответа: список кадров + промт для каждого + общий стиль-гайд.');
+    promptOut.value=lines.join('\n');
+    stepCapture.classList.add('hidden');
+    stepPrompt.classList.remove('hidden');
+  }
+
+  function downloadBlob(blob,name){
+    const url=URL.createObjectURL(blob);
+    const a=document.createElement('a');
+    a.href=url;a.download=name;
+    document.body.appendChild(a);a.click();
+    setTimeout(()=>{URL.revokeObjectURL(url);a.remove();},1500);
+  }
+
+  async function exportZip(){
+    if(!window.JSZip){alert('JSZip не загрузился. Проверь интернет.');return;}
+    const zip=new JSZip();
+    const folder=zip.folder('photoshoot');
+    shots.forEach((s,i)=>{
+      folder.file('shot-'+(i+1)+'-'+s.angle.replace(/\s+/g,'_')+'.jpg',s.blob);
+    });
+    folder.file('prompt.txt',promptOut.value);
+    folder.file('README.md','# Фотосессия: '+THEMES[theme].label+'\n\n1. Открой ChatGPT (GPT-4o) или Gemini.\n2. Загрузи все .jpg из папки.\n3. Вставь текст из prompt.txt.\n4. Отправь и жди фотосессию.\n');
+    const blob=await zip.generateAsync({type:'blob'});
+    downloadBlob(blob,'photoshoot.zip');
+  }
+
+  async function blobToDataURL(blob){
+    return new Promise(res=>{
+      const r=new FileReader();r.onload=()=>res(r.result);r.readAsDataURL(blob);
+    });
+  }
+
+  async function exportPdf(){
+    if(!window.jspdf){alert('jsPDF не загрузился. Проверь интернет.');return;}
+    const{jsPDF}=window.jspdf;
+    const pdf=new jsPDF({unit:'pt',format:'a4'});
+    const pageW=pdf.internal.pageSize.getWidth();
+    const pageH=pdf.internal.pageSize.getHeight();
+    const margin=32;let y=margin;
+    pdf.setFontSize(16);
+    pdf.text('Фотосессия: '+THEMES[theme].label,margin,y);
+    y+=24;
+    pdf.setFontSize(10);
+    const lines=pdf.splitTextToSize(promptOut.value,pageW-margin*2);
+    pdf.text(lines,margin,y);
+    y+=lines.length*12+12;
+    for(let i=0;i<shots.length;i++){
+      const dataUrl=await blobToDataURL(shots[i].blob);
+      if(y>pageH-220){pdf.addPage();y=margin;}
+      try{pdf.addImage(dataUrl,'JPEG',margin,y,200,150);}catch(e){}
+      pdf.setFontSize(9);
+      pdf.text('Кадр '+(i+1)+' — '+shots[i].angle,margin+210,y+12);
+      y+=160;
+    }
+    pdf.save('photoshoot.pdf');
+  }
+
+  function resetAll(){
+    shots.forEach(s=>URL.revokeObjectURL(s.url));
+    shots=[];angleIdx=0;
+    renderThumbs();
+    extras.classList.add('hidden');
+    promptOut.value='';
+    stepPrompt.classList.add('hidden');
+    stepCapture.classList.remove('hidden');
+    hint.textContent=ANGLES_HINT[ANGLES[angleIdx]];
+  }
+})();
+</script>
+</body>
+</html>
